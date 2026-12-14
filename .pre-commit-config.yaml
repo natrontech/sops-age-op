@@ -13,14 +13,14 @@ repos:
       - id: check-merge-conflict
 
   - repo: https://github.com/gitleaks/gitleaks
-    rev: v8.28.0
+    rev: v8.30.1
     hooks:
       - id: gitleaks
 
   # Settings live in [tool.ruff] in pyproject.toml, so these hooks and a local
   # `uv run ruff ...` apply identical rules.
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.16.1
+    rev: v0.17.6
     hooks:
       - id: ruff-check
         args: [--fix]
