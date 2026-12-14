@@ -6,15 +6,27 @@ import subprocess
 import sys
 
 
-def run(cmd, input=None, capture_output=True, check=True, env=None, merge_err=False):
+def run(cmd, input=None, capture_output=True, check=True, env=None, merge_err=False, pass_fds=()):
     if merge_err:
         result = subprocess.run(
-            cmd, input=input, capture_output=True, text=True, check=check, env=env
+            cmd,
+            input=input,
+            capture_output=True,
+            text=True,
+            check=check,
+            env=env,
+            pass_fds=pass_fds,
         )
         return (result.stdout + "\n" + result.stderr).strip()
     else:
         result = subprocess.run(
-            cmd, input=input, capture_output=capture_output, text=True, check=check, env=env
+            cmd,
+            input=input,
+            capture_output=capture_output,
+            text=True,
+            check=check,
+            env=env,
+            pass_fds=pass_fds,
         )
         if capture_output:
             return result.stdout.strip()
@@ -105,9 +117,33 @@ def sops_encrypt(file_path, pk, sops_config=None):
 
 
 def sops_decrypt(file_path, sk):
-    env = os.environ.copy()
-    env["SOPS_AGE_KEY"] = sk
-    run(["sops", "--decrypt", "-i", file_path], capture_output=False, env=env)
+    # The key reaches sops through a pipe inherited as /dev/fd/N, not through
+    # SOPS_AGE_KEY. An environment variable is copied into every process sops
+    # starts (credential helpers of other key sources, SOPS_AGE_KEY_CMD) and
+    # stays readable in /proc/<pid>/environ or `ps -E` for the whole run; the
+    # pipe is read once by sops and is empty afterwards. Nothing touches disk.
+    #
+    # The key is far below PIPE_BUF, so the write completes before sops starts
+    # and closing the write end gives sops a clean EOF.
+    read_fd, write_fd = os.pipe()
+    try:
+        try:
+            os.write(write_fd, f"{sk}\n".encode())
+        finally:
+            os.close(write_fd)
+        env = os.environ.copy()
+        # Previously overwritten by this script; drop it so an inherited value
+        # cannot be tried alongside the 1Password key.
+        env.pop("SOPS_AGE_KEY", None)
+        env["SOPS_AGE_KEY_FILE"] = f"/dev/fd/{read_fd}"
+        run(
+            ["sops", "--decrypt", "-i", file_path],
+            capture_output=False,
+            env=env,
+            pass_fds=(read_fd,),
+        )
+    finally:
+        os.close(read_fd)
 
 
 def is_sops_encrypted_with_pubkey(file_path, pubkey):
