@@ -1,13 +1,14 @@
 ---
 # Three ecosystems carry versions in this repository:
 #   github-actions  .github/workflows/*.yml (pinned by SHA, version in a comment)
-#   uv              pyproject.toml + uv.lock (ruff, ty)
-#   pre-commit      .pre-commit-config.yaml hook revs
+#   uv              pyproject.toml + uv.lock: every dev tool (ruff, ty, zizmor,
+#                   pytest, pre-commit); the pre-commit hooks run them through
+#                   `uv run`, so this one update covers hooks and CI alike
+#   pre-commit      .pre-commit-config.yaml revs of the non-Python hooks
 #
-# ruff is pinned twice: in uv.lock (CI and `uv run ruff`) and as the
-# ruff-pre-commit rev. The two ecosystems cannot share a pull request, so both
-# run on the same day; merge their ruff bumps together or CI and the local hook
-# will format differently.
+# Not covered: the sops and age versions CI installs (matrix and env of the
+# e2e job in ci.yml). Bump those by hand together with their checksums; the
+# oldest sops there is the minimum the README promises, so raise both together.
 version: 2
 updates:
   - package-ecosystem: "github-actions"
