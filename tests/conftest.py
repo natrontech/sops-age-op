@@ -72,6 +72,11 @@ elif args[:2] == ["item", "list"] and len(args) == 4 and "--format=json" in args
 elif args[:2] == ["item", "create"] and len(args) == 4 and args[3] == "-" and args[2].startswith("--vault="):
     vault = args[2].split("=", 1)[1]
     item = json.load(sys.stdin)
+    # Real op: "Password item requires ps value".
+    if item["category"] == "PASSWORD" and not any(
+        f.get("purpose") == "PASSWORD" and f.get("value") for f in item["fields"]
+    ):
+        fail("Couldn't validate the item: Password item requires ps value")
     fields = {{}}
     for fld in item["fields"]:
         section = fld.get("section", {{}}).get("id")

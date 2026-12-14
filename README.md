@@ -51,7 +51,7 @@ python3 sops_age_op.py create -k KEY_PATH [-t TAGS] [--classic]
 
 | Option | Description |
 |---|---|
-| `-k`, `--keypath` | Where to store the key. The item must not exist yet. |
+| `-k`, `--keypath` | `op://vault/title`: the item to create, which must not exist yet. The key goes into its `password` field. |
 | `-t`, `--tags` | Comma-separated 1Password tags. |
 | `--classic` | Generate a classic X25519 key instead of a post-quantum one. |
 
@@ -100,6 +100,9 @@ python3 sops_age_op.py rotate -o OLD_KEY_PATH -n NEW_KEY_PATH -p DIR [--sops-con
 | `op://vault/title` | `password` |
 | `op://vault/title/field` | `field` |
 | `op://vault/title/section/field` | `field` in `section` |
+
+`create` only writes to the `password` field, because 1Password rejects a
+Password item without one. `encrypt`, `decrypt` and `rotate` read any field.
 
 The field may hold the `age-keygen` output, with or without its comment lines,
 or just the `AGE-SECRET-KEY-...` line. The public key is always derived from the

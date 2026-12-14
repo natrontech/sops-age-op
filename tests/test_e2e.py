@@ -85,19 +85,22 @@ def test_create_classic(sandbox):
     assert "classic X25519 age key" in res.stderr
 
 
-def test_create_into_section_field(sandbox):
-    res = sandbox.cli("create", "--classic", "-k", "op://Vault/my-key/age/identity")
-    assert res.returncode == 0, res.stderr
-    assert "AGE-SECRET-KEY-" in sandbox.store()["Vault/my-key"]["fields"]["age/identity"]
+@pytest.mark.parametrize("keypath", ["op://Vault/k/age/identity", "op://Vault/k/key"])
+def test_create_only_into_password_field(sandbox, keypath):
+    res = sandbox.cli("create", "-k", keypath)
+    assert res.returncode == 1
+    assert "op://Vault/k instead of" in res.stderr
+    assert sandbox.store() == {}
 
+
+def test_read_from_section_field(sandbox):
+    # Keys created outside this tool may live in any field.
+    content, _, _ = sandbox.new_key()
+    sandbox.put_item("Vault", "k", content, field="age/identity")
     target = sandbox.work / "s.yaml"
     target.write_bytes(PLAIN_YAML)
-    assert (
-        sandbox.cli("encrypt", "-k", "op://Vault/my-key/age/identity", str(target)).returncode == 0
-    )
-    assert (
-        sandbox.cli("decrypt", "-k", "op://Vault/my-key/age/identity", str(target)).returncode == 0
-    )
+    assert sandbox.cli("encrypt", "-k", "op://Vault/k/age/identity", str(target)).returncode == 0
+    assert sandbox.cli("decrypt", "-k", "op://Vault/k/age/identity", str(target)).returncode == 0
     assert target.read_bytes() == PLAIN_YAML
 
 

@@ -68,25 +68,24 @@ def op_item_exists(vault, title):
     return any(item.get("title") == title for item in items)
 
 
-def op_item_create(vault, title, section, field, value, tags=None):
+def op_item_create(vault, title, value, tags=None):
     # The item goes to `op` as JSON on stdin. An assignment argument
     # (`password=...`) would put the private key on the command line, where
     # `ps` shows it to every user on the machine and the CalledProcessError
     # handler below would print it.
-    if field == DEFAULT_FIELD and not section:
-        item_field = {
-            "id": "password",
-            "type": "CONCEALED",
-            "purpose": "PASSWORD",
-            "label": "password",
-            "value": value,
-        }
-    else:
-        item_field = {"type": "CONCEALED", "label": field, "value": value}
-    item = {"title": title, "category": "PASSWORD", "fields": [item_field]}
-    if section:
-        item["sections"] = [{"id": section, "label": section}]
-        item_field["section"] = {"id": section}
+    item = {
+        "title": title,
+        "category": "PASSWORD",
+        "fields": [
+            {
+                "id": "password",
+                "type": "CONCEALED",
+                "purpose": "PASSWORD",
+                "label": "password",
+                "value": value,
+            }
+        ],
+    }
     if tags:
         item["tags"] = [t.strip() for t in tags.split(",") if t.strip()]
     run(["op", "item", "create", f"--vault={vault}", "-"], input=json.dumps(item))
@@ -162,6 +161,13 @@ def warn_if_classic(pk, keypath, enabled=True):
 
 def create_key(keypath, tags=None, classic=False, pq_warning=True):
     vault, title, section, field = parse_keypath(keypath)
+    # 1Password rejects a Password item whose password field is empty, so the
+    # key always goes there. encrypt, decrypt and rotate read any field.
+    if section or field != DEFAULT_FIELD:
+        raise ValueError(
+            f"create stores the key in the item's password field: use op://{vault}/{title} "
+            f"instead of '{keypath}'"
+        )
     if op_item_exists(vault, title):
         print(
             f"Key vault:{vault} title:{title} already exists - will not overwrite", file=sys.stderr
@@ -169,7 +175,7 @@ def create_key(keypath, tags=None, classic=False, pq_warning=True):
         sys.exit(1)
     newkey = age_keygen(classic)
     pubkey, _ = parse_age_key(newkey)
-    op_item_create(vault, title, section, field, newkey, tags)
+    op_item_create(vault, title, newkey, tags)
     print(f"Created vault:{vault}, title:{title}")
     print(f"Public key: {pubkey}")
     warn_if_classic(pubkey, keypath, pq_warning)
