@@ -1,0 +1,61 @@
+---
+# Three ecosystems carry versions in this repository:
+#   github-actions  .github/workflows/*.yml (pinned by SHA, version in a comment)
+#   uv              pyproject.toml + uv.lock (ruff, ty)
+#   pre-commit      .pre-commit-config.yaml hook revs
+#
+# ruff is pinned twice: in uv.lock (CI and `uv run ruff`) and as the
+# ruff-pre-commit rev. The two ecosystems cannot share a pull request, so both
+# run on the same day; merge their ruff bumps together or CI and the local hook
+# will format differently.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Europe/Zurich"
+    # A release is only picked up once it is a week old, so a compromised or
+    # yanked tag has time to be noticed before it lands here.
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Europe/Zurich"
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+    groups:
+      python-dev:
+        patterns: ["*"]
+
+  - package-ecosystem: "pre-commit"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Europe/Zurich"
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+    groups:
+      pre-commit-hooks:
+        patterns: ["*"]
