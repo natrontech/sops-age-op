@@ -11,17 +11,60 @@ repos:
       - id: fix-byte-order-marker
       - id: check-executables-have-shebangs
       - id: check-merge-conflict
+      - id: check-yaml
+      - id: check-toml
+      - id: check-added-large-files
 
   - repo: https://github.com/gitleaks/gitleaks
     rev: v8.30.1
     hooks:
       - id: gitleaks
 
-  # Settings live in [tool.ruff] in pyproject.toml, so these hooks and a local
-  # `uv run ruff ...` apply identical rules.
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.6
+  # Every Python tool runs from the uv-managed environment, so its version
+  # comes from uv.lock alone: the hooks, CI and a manual `uv run ...` cannot
+  # drift apart, and one Dependabot uv update moves all three. Needs uv on
+  # PATH (https://docs.astral.sh/uv/).
+  - repo: local
     hooks:
+      - id: uv-lock
+        name: uv.lock matches pyproject.toml
+        entry: uv lock --check
+        language: system
+        files: ^(pyproject\.toml|uv\.lock)$
+        pass_filenames: false
+
       - id: ruff-check
-        args: [--fix]
+        name: ruff check
+        entry: uv run --frozen ruff check --fix --force-exclude
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+
       - id: ruff-format
+        name: ruff format
+        entry: uv run --frozen ruff format --force-exclude
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+
+      - id: ty
+        name: ty check
+        entry: uv run --frozen ty check
+        language: system
+        types_or: [python, pyi]
+        pass_filenames: false
+
+      - id: zizmor
+        name: zizmor (GitHub Actions security)
+        entry: uv run --frozen zizmor --no-progress
+        language: system
+        files: ^\.github/(workflows/.*\.ya?ml|dependabot\.yml)$
+
+      # End-to-end tests against real sops and age with a fake `op`; they
+      # skip themselves when sops or age-keygen is not installed.
+      - id: pytest
+        name: pytest (end-to-end)
+        entry: uv run --frozen pytest -q
+        language: system
+        files: ^(sops_age_op\.py|tests/.*|pyproject\.toml|uv\.lock)$
+        pass_filenames: false

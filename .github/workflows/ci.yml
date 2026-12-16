@@ -17,7 +17,7 @@ permissions: {}
 
 jobs:
   lint:
-    name: Lint, type-check and smoke
+    name: Lint, type-check and audit workflows
     runs-on: ubuntu-latest
     # Granted per job, not at workflow level: a job-level permissions block
     # replaces the workflow default rather than merging with it.
@@ -40,19 +40,82 @@ jobs:
         run: uv sync --extra dev --locked
 
       - name: Ruff lint
-        run: uv run ruff check .
+        run: uv run --frozen ruff check .
 
       - name: Ruff format
-        run: uv run ruff format --check .
+        run: uv run --frozen ruff format --check .
 
-      # ty is pre-1.0 and its diagnostics still move between releases, so a new
-      # ty version must not be able to block an unrelated pull request. Drop
-      # continue-on-error once ty is stable.
       - name: Type-check with ty
-        continue-on-error: true
-        run: uv run ty check .
+        run: uv run --frozen ty check .
 
-      # The script has no tests, so this is the only thing proving argparse
-      # still wires up and the module imports after a lint autofix.
+      # Offline mode: no token is needed and nothing leaves the runner.
+      - name: Audit GitHub Actions with zizmor
+        run: uv run --frozen zizmor --no-progress --format=github .github
+
+  e2e:
+    name: End-to-end tests (Python ${{ matrix.python }}, sops ${{ matrix.sops }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest supported Python with the oldest supported sops (3.10:
+        # first release that encrypts from stdin, which rotate needs; the
+        # post-quantum tests skip themselves below 3.12), and the newest
+        # Python with the newest sops.
+        include:
+          - python: "3.11"
+            sops: "3.10.0"
+            sops_sha256: "0aec146367f4a4cc825ae32f2db344cd41c162e96a47bfeae7fca4ca5d2e0712"
+          - python: "3.15"
+            sops: "3.13.3"
+            sops_sha256: "e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b"
+    env:
+      # Not covered by Dependabot: bump these together with their checksums.
+      # sops checksums are from sops-v<version>.checksums.txt, the age one from
+      # the release tarball (age publishes transparency-log proofs only).
+      SOPS_VERSION: ${{ matrix.sops }}
+      SOPS_SHA256: ${{ matrix.sops_sha256 }}
+      AGE_VERSION: "1.4.0"
+      AGE_SHA256: "63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd"
+      SOPS_DISABLE_VERSION_CHECK: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          python-version: ${{ matrix.python }}
+
+      - name: Install sops and age (pinned, checksum-verified)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/dl"
+          cd "$RUNNER_TEMP/dl"
+          curl -fsSLo sops "https://github.com/getsops/sops/releases/download/v${SOPS_VERSION}/sops-v${SOPS_VERSION}.linux.amd64"
+          echo "${SOPS_SHA256}  sops" | sha256sum --check --strict
+          install -m 0755 sops "$RUNNER_TEMP/bin/sops"
+          curl -fsSLo age.tar.gz "https://github.com/FiloSottile/age/releases/download/v${AGE_VERSION}/age-v${AGE_VERSION}-linux-amd64.tar.gz"
+          echo "${AGE_SHA256}  age.tar.gz" | sha256sum --check --strict
+          tar -xzf age.tar.gz
+          install -m 0755 age/age age/age-keygen "$RUNNER_TEMP/bin/"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Install the dev environment
+        run: uv sync --extra dev --locked
+
       - name: Smoke-test the CLI
-        run: uv run python3 sops_age_op.py --help
+        run: uv run --frozen python3 sops_age_op.py --help
+
+      - name: Run the end-to-end tests
+        env:
+          SOPS_AGE_OP_REQUIRE_E2E: "1"
+        run: |
+          sops --version
+          age-keygen --version
+          uv run --frozen pytest
