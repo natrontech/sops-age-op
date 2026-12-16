@@ -91,7 +91,9 @@ python3 sops_age_op.py rotate -o OLD_KEY_PATH -n NEW_KEY_PATH -p DIR [--sops-con
 - Re-encrypts every file under `DIR` that is encrypted with the old key, in any
   format sops supports (YAML, JSON, dotenv, INI, binary).
 - Skips symlinks and `.git` directories.
-- Exits with an error if it cannot read a file or directory, or if a file looks
+- Makes the new key the file's only recipient. Settings such as
+  `encrypted_regex` come from your sops config, not from the old file.
+- Exits with an error if it cannot read or rotate a path, or if a file looks
   encrypted with the old key but its name hides its format (`secrets.yaml.enc`,
   no extension). It lists those paths and still rotates the rest. Keep the old
   key until `rotate` exits without an error.
@@ -112,7 +114,7 @@ python3 sops_age_op.py rotate -o OLD_KEY_PATH -n NEW_KEY_PATH -p DIR [--sops-con
 Password item without one. `encrypt`, `decrypt` and `rotate` read any field.
 
 The field may hold the `age-keygen` output, with or without its comment lines,
-or just the `AGE-SECRET-KEY-...` line. The public key is always derived from the
+or just the `AGE-SECRET-KEY-...` line, but only one key. The public key is always derived from the
 secret key, never read from the comments.
 
 ## Key types
@@ -122,7 +124,7 @@ default: `AGE-SECRET-KEY-PQ-1...`, with an `age1pq1...` recipient of about 2 kB.
 It protects today's ciphertext against a future quantum computer.
 
 Every tool that decrypts the files needs sops 3.12 or newer, the first release
-built with age 1.3; this was tested with sops 3.13.3. Before switching a
+built with age 1.3; this was tested with sops 3.12.1 and 3.13.3. Before switching a
 repository, check every place that decrypts its files, including CI jobs and
 deployment tools that bundle their own sops. Otherwise create the key with
 `--classic`.

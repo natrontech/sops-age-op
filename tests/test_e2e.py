@@ -501,6 +501,59 @@ def test_rotate_fails_on_unreadable_path(sandbox, locked):
     assert f"Not rotated: {secrets / locked}: " in res.stderr
 
 
+def test_rotate_continues_after_a_bad_file(sandbox):
+    old_pk, secrets = _rotate_setup(sandbox)
+    for name in ("a.yaml", "b.yaml"):
+        (secrets / name).write_bytes(PLAIN_YAML)
+        sandbox.encrypt_file(secrets / name, old_pk)
+    corrupt = (secrets / "a.yaml").read_bytes().replace(b",data:", b",data:AAAA", 1)
+    (secrets / "a.yaml").write_bytes(corrupt)
+
+    res = _rotate(sandbox, secrets)
+    assert res.returncode == 1
+    assert f"Not rotated: {secrets / 'a.yaml'}: sops failed" in res.stderr
+    assert (secrets / "a.yaml").read_bytes() == corrupt
+    assert "Rotated 1 file(s)" in res.stdout
+    assert old_pk.encode() not in (secrets / "b.yaml").read_bytes()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write everywhere")
+def test_rotate_in_readonly_directory(sandbox):
+    old_pk, secrets = _rotate_setup(sandbox)
+    target = secrets / "a.yaml"
+    target.write_bytes(PLAIN_YAML)
+    sandbox.encrypt_file(target, old_pk)
+    before = target.read_bytes()
+    secrets.chmod(0o555)
+    try:
+        res = _rotate(sandbox, secrets)
+    finally:
+        secrets.chmod(0o755)
+    assert res.returncode == 1
+    assert "Traceback" not in res.stderr
+    assert f"Not rotated: {target}: cannot replace it" in res.stderr
+    assert target.read_bytes() == before
+
+
+def test_rotate_keeps_mode_and_owner(sandbox):
+    old_pk, secrets = _rotate_setup(sandbox)
+    target = secrets / "a.yaml"
+    target.write_bytes(PLAIN_YAML)
+    sandbox.encrypt_file(target, old_pk)
+    target.chmod(0o640)
+    if os.geteuid() == 0:  # only root can give a file away
+        os.chown(target, 12345, 12345)
+    before = target.stat()
+    assert _rotate(sandbox, secrets).returncode == 0
+    after = target.stat()
+    assert old_pk.encode() not in target.read_bytes()
+    assert (after.st_mode, after.st_uid, after.st_gid) == (
+        before.st_mode,
+        before.st_uid,
+        before.st_gid,
+    )
+
+
 def test_rotate_fails_on_missing_directory(sandbox):
     _, secrets = _rotate_setup(sandbox)
     res = _rotate(sandbox, secrets / "typo")

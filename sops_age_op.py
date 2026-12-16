@@ -11,6 +11,7 @@ import contextlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -38,6 +39,11 @@ def run(cmd, input=None, capture_output=True, check=True, env=None, pass_fds=(),
     if not capture_output:
         return None
     return result.stdout.strip() if text else result.stdout
+
+
+def error_output(e):
+    stderr = e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else e.stderr
+    return (stderr or "").strip()
 
 
 def parse_keypath(keypath):
@@ -247,14 +253,18 @@ def sops_decrypt(file_path, sk, to_stdout=False):
 
 def atomic_write(path, data):
     """Replace `path` with `data` so a crash leaves either the old or the new file."""
-    mode = os.stat(path).st_mode & 0o7777
+    st = os.stat(path)
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), prefix=".sops-age-op-")
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-        os.chmod(tmp, mode)
+        # The replacement is a new file. Run as root, it would otherwise lock the
+        # owner out of a 0600 file. Others may not be allowed to set the owner.
+        with contextlib.suppress(PermissionError):
+            os.chown(tmp, st.st_uid, st.st_gid)
+        os.chmod(tmp, stat.S_IMODE(st.st_mode))
         os.replace(tmp, path)
     except BaseException:
         with contextlib.suppress(FileNotFoundError):
@@ -353,8 +363,16 @@ def rotate_secrets(path, old_keypath, new_keypath, sops_config=None, pq_warning=
                 report(fpath, e)
                 continue
             print(f"Rotating secret in {fpath}")
-            rotate_file(fpath, old_sk, new_pk, sops_config)
-            rotated += 1
+            # Each file is replaced atomically and on its own, so one bad file
+            # does not have to keep the others on the old key.
+            try:
+                rotate_file(fpath, old_sk, new_pk, sops_config)
+            except subprocess.CalledProcessError as e:
+                report(fpath, f"sops failed with exit code {e.returncode}: {error_output(e)}")
+            except OSError as e:
+                report(fpath, f"cannot replace it ({e.strerror})")
+            else:
+                rotated += 1
     print(f"Rotated {rotated} file(s)")
     if not_rotated:
         raise RuntimeError(
@@ -440,17 +458,16 @@ def main():
     except (ValueError, RuntimeError) as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
-    except FileNotFoundError as e:
-        # Raised by subprocess when op, sops or age-keygen is not on PATH.
+    except OSError as e:
+        # Mostly FileNotFoundError: op, sops or age-keygen is not on PATH.
         print(f"Error: {e.strerror}: {e.filename}", file=sys.stderr)
         sys.exit(1)
     except subprocess.CalledProcessError as e:
         # No command line here carries the private key; it only ever goes
         # over stdin or a pipe.
         print(f"External command failed: {' '.join(e.cmd)}", file=sys.stderr)
-        stderr = e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else e.stderr
-        if stderr:
-            print(f"Error output: {stderr.strip()}", file=sys.stderr)
+        if stderr := error_output(e):
+            print(f"Error output: {stderr}", file=sys.stderr)
         sys.exit(e.returncode or 1)
 
 
