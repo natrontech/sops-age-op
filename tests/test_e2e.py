@@ -316,6 +316,38 @@ def test_bare_secret_key_item(sandbox):
     assert sandbox.cli("decrypt", "-k", "op://Vault/k", str(target)).returncode == 0
 
 
+@pytest.mark.parametrize("pq", [False, True])
+def test_decrypt_works_without_age_keygen(sandbox, pq):
+    if pq:
+        _require_pq(sandbox)
+    content, pk, _ = sandbox.new_key(pq=pq)
+    sandbox.put_item("Vault", "k", content)
+    target = sandbox.work / "s.yaml"
+    target.write_bytes(PLAIN_YAML)
+    sandbox.encrypt_file(target, pk)
+    (sandbox.bin / "age-keygen").unlink()
+    sandbox.env["PATH"] = str(sandbox.bin)
+
+    res = sandbox.cli("decrypt", "-k", "op://Vault/k", str(target))
+    assert res.returncode == 0, res.stderr
+    assert target.read_bytes() == PLAIN_YAML
+    assert ("classic X25519 age key" in res.stderr) is not pq
+
+
+def test_pq_key_with_old_age_keygen(sandbox):
+    _require_pq(sandbox, sops=False)
+    content, _, _ = sandbox.new_key(pq=True)
+    sandbox.put_item("Vault", "k", content)
+    target = sandbox.work / "s.yaml"
+    target.write_bytes(PLAIN_YAML)
+    # Stands in for age < 1.3, which rejects post-quantum identities.
+    (sandbox.bin / "age-keygen").write_text("#!/bin/sh\necho 'malformed secret key' >&2\nexit 1\n")
+    res = sandbox.cli("encrypt", "-k", "op://Vault/k", str(target))
+    assert res.returncode == 1
+    assert "post-quantum keys need age 1.3 or newer" in res.stderr
+    assert target.read_bytes() == PLAIN_YAML
+
+
 def test_decrypt_ignores_inherited_age_key(sandbox):
     content, pk, _ = sandbox.new_key()
     _, _, other_sk = sandbox.new_key()
@@ -407,6 +439,82 @@ def test_rotate(sandbox):
     assert (secrets / "link.yaml").is_symlink()
     assert outside.read_bytes() == outside_before
     assert not list(secrets.rglob(".sops-age-op-*"))
+
+
+def _rotate_setup(sandbox):
+    """Put an old and a new key in 1Password; return the old public key and a secrets dir."""
+    old_content, old_pk, _ = sandbox.new_key()
+    new_content, _, _ = sandbox.new_key()
+    sandbox.put_item("Vault", "old", old_content)
+    sandbox.put_item("Vault", "new", new_content)
+    secrets = sandbox.work / "secrets"
+    secrets.mkdir()
+    return old_pk, secrets
+
+
+def _rotate(sandbox, path):
+    return sandbox.cli("rotate", "-o", "op://Vault/old", "-n", "op://Vault/new", "-p", str(path))
+
+
+@pytest.mark.parametrize(
+    ("source", "content", "hidden"),
+    [
+        ("a.yaml", PLAIN_YAML, "secrets.yaml.enc"),
+        ("a.yaml", PLAIN_YAML, "noext"),
+        ("a.yaml", PLAIN_YAML, "b.json"),
+        # sops filestatus fails on the names above, but for this one it exits 0
+        # and answers "not encrypted".
+        ("a.env", b"PASSWORD=hunter2\n", "b.ini"),
+    ],
+)
+def test_rotate_fails_on_hidden_format(sandbox, source, content, hidden):
+    old_pk, secrets = _rotate_setup(sandbox)
+    (secrets / source).write_bytes(content)
+    sandbox.encrypt_file(secrets / source, old_pk)
+    before = (secrets / source).read_bytes()
+    (secrets / hidden).write_bytes(before)
+
+    res = _rotate(sandbox, secrets)
+    assert res.returncode == 1
+    assert f"Not rotated: {secrets / hidden}: it looks encrypted with the old key" in res.stderr
+    assert "Keep the old key" in res.stderr
+    assert (secrets / hidden).read_bytes() == before
+    # The other file is rotated all the same, and only that one is counted.
+    assert "Rotated 1 file(s)" in res.stdout
+    assert old_pk.encode() not in (secrets / source).read_bytes()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read everything")
+@pytest.mark.parametrize("locked", ["sub/a.yaml", "sub"])
+def test_rotate_fails_on_unreadable_path(sandbox, locked):
+    old_pk, secrets = _rotate_setup(sandbox)
+    (secrets / "sub").mkdir()
+    (secrets / "sub" / "a.yaml").write_bytes(PLAIN_YAML)
+    sandbox.encrypt_file(secrets / "sub" / "a.yaml", old_pk)
+    mode = (secrets / locked).stat().st_mode
+    (secrets / locked).chmod(0)
+    try:
+        res = _rotate(sandbox, secrets)
+    finally:
+        (secrets / locked).chmod(mode)
+    assert res.returncode == 1
+    assert f"Not rotated: {secrets / locked}: " in res.stderr
+
+
+def test_rotate_fails_on_missing_directory(sandbox):
+    _, secrets = _rotate_setup(sandbox)
+    res = _rotate(sandbox, secrets / "typo")
+    assert res.returncode == 1
+    assert f"Not rotated: {secrets / 'typo'}: " in res.stderr
+
+
+def test_rotate_names_plain_files_with_the_old_key(sandbox):
+    old_pk, secrets = _rotate_setup(sandbox)
+    config = secrets / ".sops.yaml"
+    config.write_text(f"creation_rules:\n  - age: {old_pk}\n")
+    res = _rotate(sandbox, secrets)
+    assert res.returncode == 0, res.stderr
+    assert f"Note: {config} is not encrypted but names the old public key" in res.stderr
 
 
 def test_rotate_failure_leaves_no_plaintext(sandbox):

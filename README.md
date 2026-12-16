@@ -21,7 +21,8 @@ from 1Password for each run and never written to your disk.
 - Python 3.11+
 - [1Password CLI (`op`)](https://developer.1password.com/docs/cli/get-started), signed in
 - [sops](https://github.com/getsops/sops) 3.10+ (3.12+ to use post-quantum keys, see [Key types](#key-types))
-- [age](https://age-encryption.org) 1.3+ for `create` (`age-keygen`; older versions only with `--classic`)
+- [age](https://age-encryption.org) (`age-keygen`) for every command except `decrypt`: 1.3+ for
+  post-quantum keys, which `create` generates unless you pass `--classic`; any version for classic keys
 
 ## Quick start
 
@@ -90,6 +91,12 @@ python3 sops_age_op.py rotate -o OLD_KEY_PATH -n NEW_KEY_PATH -p DIR [--sops-con
 - Re-encrypts every file under `DIR` that is encrypted with the old key, in any
   format sops supports (YAML, JSON, dotenv, INI, binary).
 - Skips symlinks and `.git` directories.
+- Exits with an error if it cannot read a file or directory, or if a file looks
+  encrypted with the old key but its name hides its format (`secrets.yaml.enc`,
+  no extension). It lists those paths and still rotates the rest. Keep the old
+  key until `rotate` exits without an error.
+- Names unencrypted files that contain the old public key, such as a
+  `.sops.yaml`, so you can update them by hand.
 - Keeps the plaintext in memory and replaces each file atomically. If
   re-encryption fails, the file keeps its old ciphertext.
 

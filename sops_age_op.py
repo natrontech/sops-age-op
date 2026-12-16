@@ -19,7 +19,9 @@ import tempfile
 AGE_SECRET_KEY_RE = re.compile(r"AGE-SECRET-KEY-(?:PQ-)?1[0-9A-Z]+")
 KEYPATH_RE = re.compile(r"^op://([^/]+)/([^/]+)(?:/(.+))?$")
 DEFAULT_FIELD = "password"
-PQ_RECIPIENT_PREFIX = "age1pq1"
+PQ_SECRET_KEY_PREFIX = "AGE-SECRET-KEY-PQ-"
+# Start of every value sops encrypts, in every format.
+SOPS_VALUE_MARKER = b"ENC[AES256_GCM,"
 NO_PQ_WARNING_ENV = "SOPS_AGE_OP_NO_PQ_WARNING"
 
 
@@ -109,7 +111,7 @@ def age_keygen(classic=False):
         if "-pq" not in (e.stderr or ""):
             raise
         key = ""
-    if not key.split() or not key.split()[-1].startswith("AGE-SECRET-KEY-PQ-"):
+    if not key.split() or not key.split()[-1].startswith(PQ_SECRET_KEY_PREFIX):
         raise RuntimeError(
             "Post-quantum keys need age-keygen 1.3 or newer; upgrade age or pass --classic"
         )
@@ -119,11 +121,18 @@ def age_keygen(classic=False):
 def age_public_key(sk):
     # Derived rather than read from the "# public key:" comment, so it always
     # matches the secret key and items holding only the bare key work too.
-    return run(["age-keygen", "-y"], input=f"{sk}\n")
+    try:
+        return run(["age-keygen", "-y"], input=f"{sk}\n")
+    except subprocess.CalledProcessError as e:
+        if not sk.startswith(PQ_SECRET_KEY_PREFIX):
+            raise
+        raise RuntimeError(
+            "age-keygen cannot derive the public key; post-quantum keys need age 1.3 or newer"
+        ) from e
 
 
-def parse_age_key(value):
-    """Return (public key, secret key) from a 1Password field value.
+def parse_secret_key(value):
+    """Return the age secret key in a 1Password field value.
 
     Never includes the value in an error: it is the private key.
     """
@@ -132,24 +141,23 @@ def parse_age_key(value):
         raise ValueError(
             f"Expected exactly one age secret key in the 1Password field, found {len(keys)}"
         )
-    sk = keys[0]
-    return age_public_key(sk), sk
+    return keys[0]
 
 
-def get_age_keys_from_1password(keypath):
-    return parse_age_key(op_read(keypath))
+def read_secret_key(keypath):
+    return parse_secret_key(op_read(keypath))
 
 
 def pq_warning_disabled(flag=False):
     return flag or os.environ.get(NO_PQ_WARNING_ENV, "").lower() not in ("", "0", "false", "no")
 
 
-def warn_if_classic(pk, keypath, enabled=True):
-    """Warn on stderr when `pk` is a classic X25519 recipient.
+def warn_if_classic(sk, keypath, enabled=True):
+    """Warn on stderr when `sk` is a classic X25519 key.
 
     stderr only, so `decrypt --stdout` output stays clean.
     """
-    if not enabled or pk.startswith(PQ_RECIPIENT_PREFIX):
+    if not enabled or sk.startswith(PQ_SECRET_KEY_PREFIX):
         return
     print(
         f"Warning: {keypath} is a classic X25519 age key, which is not safe against a future "
@@ -174,11 +182,12 @@ def create_key(keypath, tags=None, classic=False, pq_warning=True):
         )
         sys.exit(1)
     newkey = age_keygen(classic)
-    pubkey, _ = parse_age_key(newkey)
+    sk = parse_secret_key(newkey)
+    pubkey = age_public_key(sk)
     op_item_create(vault, title, newkey, tags)
     print(f"Created vault:{vault}, title:{title}")
     print(f"Public key: {pubkey}")
-    warn_if_classic(pubkey, keypath, pq_warning)
+    warn_if_classic(sk, keypath, pq_warning)
 
 
 @contextlib.contextmanager
@@ -276,30 +285,60 @@ def sops_filestatus_encrypted(file_path):
         return False
 
 
-def is_sops_encrypted_with_pubkey(file_path, pubkey):
+def needs_rotation(file_path, pubkey):
+    """Tell whether `file_path` is a sops file encrypted to `pubkey`.
+
+    Raises RuntimeError when that cannot be ruled out but the file cannot be
+    rotated either: skipping it silently would let someone revoke the old key
+    while the file still depends on it.
+    """
     # sops stores every recipient verbatim, whatever the format (YAML, JSON,
-    # dotenv, INI, binary), so a byte search is a cheap pre-filter; filestatus
-    # then rules out plain files that merely mention the key, like .sops.yaml.
+    # dotenv, INI, binary), so a byte search is a cheap pre-filter.
     try:
         with open(file_path, "rb") as f:
-            if pubkey.encode() not in f.read():
-                return False
-    # rotate walks arbitrary directories, so unreadable files are expected here
-    # and simply are not sops-encrypted with this key.
-    except OSError:
+            data = f.read()
+    except OSError as e:
+        raise RuntimeError(f"cannot read it ({e.strerror})") from e
+    if pubkey.encode() not in data:
         return False
-    return sops_filestatus_encrypted(file_path)
+    if sops_filestatus_encrypted(file_path):
+        return True
+    # filestatus picks the format from the file name. With a misleading name
+    # it fails, or even answers "not encrypted" (dotenv content in an .ini
+    # file), so its "no" only counts when the content has no sops value.
+    # Every sops file has at least one: its MAC.
+    if SOPS_VALUE_MARKER in data:
+        raise RuntimeError(
+            "it looks encrypted with the old key, but sops cannot read it under this name; "
+            "give it the extension of its format (such as .yaml) and rotate again"
+        )
+    print(
+        f"Note: {file_path} is not encrypted but names the old public key; update it by hand "
+        "if it should name the new one",
+        file=sys.stderr,
+    )
+    return False
 
 
 def rotate_secrets(path, old_keypath, new_keypath, sops_config=None, pq_warning=True):
-    old_pk, old_sk = get_age_keys_from_1password(old_keypath)
-    new_pk, _ = get_age_keys_from_1password(new_keypath)
-    if old_pk == new_pk:
+    old_sk = read_secret_key(old_keypath)
+    new_sk = read_secret_key(new_keypath)
+    if old_sk == new_sk:
         raise ValueError("Old and new key paths hold the same age key")
+    old_pk, new_pk = age_public_key(old_sk), age_public_key(new_sk)
     # Only the target matters: rotating away from a classic key is the fix.
-    warn_if_classic(new_pk, new_keypath, pq_warning)
+    warn_if_classic(new_sk, new_keypath, pq_warning)
     rotated = 0
-    for root, dirs, files in os.walk(path):
+    not_rotated = 0
+
+    def report(what, reason):
+        nonlocal not_rotated
+        not_rotated += 1
+        print(f"Not rotated: {what}: {reason}", file=sys.stderr)
+
+    # Without onerror, os.walk skips unreadable and missing directories.
+    walk = os.walk(path, onerror=lambda e: report(e.filename, e.strerror))
+    for root, dirs, files in walk:
         dirs[:] = [d for d in dirs if d != ".git"]
         for fname in sorted(files):
             fpath = os.path.join(root, fname)
@@ -307,11 +346,20 @@ def rotate_secrets(path, old_keypath, new_keypath, sops_config=None, pq_warning=
             # turn it into a regular file.
             if os.path.islink(fpath) or not os.path.isfile(fpath):
                 continue
-            if is_sops_encrypted_with_pubkey(fpath, old_pk):
-                print(f"Rotating secret in {fpath}")
-                rotate_file(fpath, old_sk, new_pk, sops_config)
-                rotated += 1
+            try:
+                if not needs_rotation(fpath, old_pk):
+                    continue
+            except RuntimeError as e:
+                report(fpath, e)
+                continue
+            print(f"Rotating secret in {fpath}")
+            rotate_file(fpath, old_sk, new_pk, sops_config)
+            rotated += 1
     print(f"Rotated {rotated} file(s)")
+    if not_rotated:
+        raise RuntimeError(
+            f"{not_rotated} path(s) not rotated, see above. Keep the old key until they are."
+        )
 
 
 def main():
@@ -373,12 +421,14 @@ def main():
         if args.command == "create":
             create_key(args.keypath, args.tags, args.classic, pq_warning)
         elif args.command == "encrypt":
-            pk, _ = get_age_keys_from_1password(args.keypath)
-            warn_if_classic(pk, args.keypath, pq_warning)
+            sk = read_secret_key(args.keypath)
+            pk = age_public_key(sk)
+            warn_if_classic(sk, args.keypath, pq_warning)
             sops_encrypt(args.file, pk, args.sops_config)
         elif args.command == "decrypt":
-            pk, sk = get_age_keys_from_1password(args.keypath)
-            warn_if_classic(pk, args.keypath, pq_warning)
+            # No public key here, so decrypt works without age-keygen.
+            sk = read_secret_key(args.keypath)
+            warn_if_classic(sk, args.keypath, pq_warning)
             sops_decrypt(args.file, sk, args.stdout)
         elif args.command == "rotate":
             rotate_secrets(
